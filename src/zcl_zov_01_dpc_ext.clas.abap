@@ -7,6 +7,8 @@ public section.
 
   methods /IWBEP/IF_MGW_APPL_SRV_RUNTIME~CREATE_DEEP_ENTITY
     redefinition .
+  methods /IWBEP/IF_MGW_APPL_SRV_RUNTIME~EXECUTE_ACTION
+    redefinition .
 protected section.
 
   methods MENSAGEMSET_CREATE_ENTITY
@@ -181,6 +183,74 @@ method /IWBEP/IF_MGW_APPL_SRV_RUNTIME~CREATE_DEEP_ENTITY.
     CHANGING
       cr_data = er_deep_entity.
 endmethod.
+
+
+METHOD /iwbep/if_mgw_appl_srv_runtime~execute_action.
+
+  DATA: ld_ordemid TYPE zovcab-ordemid,
+        ld_status  TYPE zovcab-status.
+
+  DATA: lt_bapiret2 TYPE STANDARD TABLE OF zcl_zov_01_mpc_ext=>ts_mensagem,
+        ls_bapiret2 TYPE zcl_zov_01_mpc_ext=>ts_mensagem.
+
+  DATA ls_parameter LIKE LINE OF it_parameter.
+
+  IF iv_action_name = 'ZFI_ATUALIZA_STATUS'.
+
+    CLEAR: ld_ordemid, ld_status.
+
+    READ TABLE it_parameter INTO ls_parameter
+      WITH KEY name = 'ID_ORDEMID'.
+
+    IF sy-subrc = 0.
+      ld_ordemid = ls_parameter-value.
+    ENDIF.
+
+    READ TABLE it_parameter INTO ls_parameter
+      WITH KEY name = 'ID_STATUS'.
+
+    IF sy-subrc = 0.
+      ld_status = ls_parameter-value.
+    ENDIF.
+
+    IF ld_ordemid IS INITIAL OR ld_status IS INITIAL.
+
+      ls_bapiret2-type    = 'E'.
+      ls_bapiret2-message = 'Parametros obrigatorios nao informados'.
+
+      APPEND ls_bapiret2 TO lt_bapiret2.
+
+    ELSE.
+
+      UPDATE zovcab
+        SET status = ld_status
+        WHERE ordemid = ld_ordemid.
+
+      IF sy-subrc = 0.
+
+        ls_bapiret2-type    = 'S'.
+        ls_bapiret2-message = 'Status atualizado com sucesso'.
+
+      ELSE.
+
+        ls_bapiret2-type    = 'E'.
+        ls_bapiret2-message = 'Registo nao encontrado ou nao atualizado'.
+
+      ENDIF.
+
+      APPEND ls_bapiret2 TO lt_bapiret2.
+
+    ENDIF.
+
+  ENDIF.
+
+  me->copy_data_to_ref(
+    EXPORTING
+      is_data = lt_bapiret2
+    CHANGING
+      cr_data = er_data ).
+
+ENDMETHOD.
 
 
   method MENSAGEMSET_CREATE_ENTITY.
@@ -444,83 +514,35 @@ ENDMETHOD.
 
 METHOD ovcabset_get_entityset.
 
-  " Tabela interna para armazenar os registos retornados da ZOVCAB
-  DATA: lt_cab TYPE STANDARD TABLE OF zovcab.
+  DATA: lt_cab TYPE STANDARD TABLE OF zovcab,
+        ls_cab TYPE zovcab,
+        ls_entityset LIKE LINE OF et_entityset,
+        lt_orderby TYPE STANDARD TABLE OF string,
+        ld_orderby TYPE string.
 
-  " Estrutura de trabalho para percorrer os registos da ZOVCAB
-  DATA: ls_cab TYPE zovcab.
-
-  " Estrutura correspondente a uma linha da entidade de saída
-  DATA: ls_entityset LIKE LINE OF et_entityset.
-
-  " Tabela utilizada para montar dinamicamente o ORDER BY
-  DATA: lt_orderby TYPE STANDARD TABLE OF string.
-
-  " String final contendo a cláusula ORDER BY
-  DATA: ld_orderby TYPE string.
-
-  "====================================================================
-  " Montagem dinâmica da cláusula ORDER BY
-  "====================================================================
-
-  " Percorre os campos de ordenação enviados pelo consumidor OData
   LOOP AT it_order INTO DATA(ls_order).
 
-    " Converte o nome da propriedade para maiúsculas
     TRANSLATE ls_order-property TO UPPER CASE.
-
-    " Converte o tipo de ordenação para maiúsculas
     TRANSLATE ls_order-order TO UPPER CASE.
 
-    " Ajusta o valor conforme a sintaxe esperada pelo ABAP Open SQL
     IF ls_order-order = 'DESC'.
-
       ls_order-order = 'DESCENDING'.
-
     ELSE.
-
       ls_order-order = 'ASCENDING'.
-
     ENDIF.
 
-    " Monta uma linha de ordenação
-    " Exemplo:
-    " ORDEMID ASCENDING
-    " DATA_CRIACAO DESCENDING
     APPEND |{ ls_order-property } { ls_order-order }|
-        TO lt_orderby.
+      TO lt_orderby.
 
   ENDLOOP.
 
-  " Concatena todas as regras de ordenação numa única string
-  " Exemplo:
-  " ORDEMID ASCENDING, DATACRIACAO DESCENDING
   CONCATENATE LINES OF lt_orderby
-         INTO ld_orderby
+    INTO ld_orderby
     SEPARATED BY ', '.
 
-  "====================================================================
-  " Define ordenação padrão caso nenhuma tenha sido enviada
-  "====================================================================
-
-  IF ld_orderby = ''.
-
-    " Ordenação obrigatória para evitar erro em paginação
-    ld_orderby = 'OrdemId ASCENDING'.
-
+  IF ld_orderby IS INITIAL.
+    ld_orderby = 'ORDEMID ASCENDING'.
   ENDIF.
-
-* Código antigo sem paginação
-*
-* SELECT *
-*   INTO TABLE lt_cab
-*   FROM zovcab
-*   WHERE (iv_filter_string)
-*   ORDER BY (ld_orderby).
-
-  "====================================================================
-  " Consulta da tabela utilizando filtros, ordenação e paginação
-  "====================================================================
 
   SELECT *
     FROM zovcab
@@ -530,30 +552,26 @@ METHOD ovcabset_get_entityset.
     UP TO @is_paging-top ROWS
     OFFSET @is_paging-skip.
 
-  "====================================================================
-  " Conversão dos dados da tabela para a entidade OData
-  "====================================================================
-
   LOOP AT lt_cab INTO ls_cab.
 
-    " Limpa a estrutura de saída
     CLEAR ls_entityset.
 
-    " Copia os campos de mesmo nome da estrutura SAP
-    " para a estrutura da entidade OData
     MOVE-CORRESPONDING ls_cab TO ls_entityset.
 
-    " Preenchimento manual de campos específicos
     ls_entityset-criadopor = ls_cab-criacao_usuario.
 
-    " Converte Data + Hora SAP para Timestamp
-    CONVERT
-      DATE ls_cab-criacao_data
-      TIME ls_cab-criacao_hora
-      INTO TIME STAMP ls_entityset-datacriacao
-      TIME ZONE sy-zonlo.
+    CLEAR ls_entityset-datacriacao.
 
-    " Adiciona o registo à tabela de retorno do serviço
+    " Ignora registos com data inválida
+    IF ls_cab-criacao_data IS INITIAL.
+      CONTINUE.
+    ENDIF.
+
+    CONVERT DATE ls_cab-criacao_data
+            TIME ls_cab-criacao_hora
+            INTO TIME STAMP ls_entityset-datacriacao
+            TIME ZONE 'UTC'.
+
     APPEND ls_entityset TO et_entityset.
 
   ENDLOOP.
